@@ -134,6 +134,13 @@ TaskDispatcher::WaitForStartingNewTask(
   task.expires_at = flare::ReadCoarseSteadyClock() + expires_in;
   task.is_prefetch = prefetching;
 
+  // Log task dispatch details
+  auto current_time = flare::ReadCoarseSteadyClock();
+  FLARE_LOG_INFO("Task [{}] dispatched at {} to node [{}] for compiler [{}] from [{}] source [{}] (prefetch: {})", 
+                 task_id, FormatTime(flare::internal::SystemClockView(current_time)),
+                 pick->personality.observed_location, personality.env_desc.compiler_digest(), 
+                 personality.requestor_ip, personality.source_path, prefetching);
+
   return TaskAllocation{
       .task_id = task_id,
       .servant_location = pick->personality.observed_location};
@@ -178,6 +185,15 @@ void TaskDispatcher::UnsafeFreeTasks(
                                      e);
       return;
     }
+    
+    // Log task completion and duration
+    auto duration = flare::ReadCoarseSteadyClock() - iter->second.started_at;
+    FLARE_LOG_INFO("Task [{}] completed after {:.3f}s for compiler [{}] from [{}] source [{}]", 
+                   e, duration.count() / 1e9,
+                   iter->second.personality.env_desc.compiler_digest(),
+                   iter->second.personality.requestor_ip,
+                   iter->second.personality.source_path);
+    
     --iter->second.belonging_servant->running_tasks;
     FLARE_CHECK_EQ(tasks_.tasks.erase(e), 1);
   }
@@ -325,12 +341,21 @@ TaskDispatcher::UnsafeEnumerateEligibleServants(
     // Requested environment not available.
     if (!ContainsEnvironmentSlow(e->personality.environments,
                                  requesting_task.env_desc)) {
+      FLARE_VLOG(1, "Servant [{}] does not recognize environment [{}].",
+                 e->personality.observed_location,
+                 requesting_task.env_desc.compiler_digest());
       continue;
     }
     if (e->personality.max_tasks == 0) {
+      FLARE_VLOG(1, "Servant [{}] is not accepting tasks: {}.",
+                 e->personality.observed_location,
+                 NotAcceptingTaskReason_Name(
+                     e->personality.not_accepting_task_reason));
       continue;
     }
     if (e->personality.version < requesting_task.min_version) {
+      FLARE_VLOG(1, "Servant [{}] is too old (version {}).",
+                 e->personality.observed_location, e->personality.version);
       continue;
     }
     env_recognized = true;
@@ -593,6 +618,7 @@ Json::Value TaskDispatcher::DumpInternals() {
     item["task_id"] = static_cast<Json::UInt64>(v.task_id);
     item["requestor_ip"] = v.personality.requestor_ip;
     item["compiler_digest"] = v.personality.env_desc.compiler_digest();
+    item["source_path"] = v.personality.source_path;
     item["started_at"] = FormatTime(v.started_at);
     item["expires_at"] = FormatTime(v.expires_at);
     item["prefetched_task"] = v.is_prefetch;

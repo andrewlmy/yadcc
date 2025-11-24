@@ -56,6 +56,11 @@ flare::Expected<std::uint64_t, flare::Status> CxxCompilationTask::StartTask(
   req.set_invocation_arguments(invocation_arguments_);
   req.set_compression_algorithm(cloud::COMPRESSION_ALGORITHM_ZSTD);
   req.set_disallow_cache_fill(cache_control_ == CacheControl::Disallow);
+  
+  // Log preprocessed file information before sending
+  FLARE_LOG_INFO("Starting compilation task for source [{}], preprocessed file size: {} bytes",
+                 source_path_, preprocessed_source_.ByteSize());
+  
   flare::RpcClientController ctlr;
   // This can take long if servant is in a DC that locates in a district
   // different than us.

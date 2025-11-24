@@ -53,7 +53,8 @@ class TaskGrantKeeper {
 
   // Grab a grant for starting new task.
   std::optional<GrantDesc> Get(const EnvironmentDesc& desc,
-                               const std::chrono::nanoseconds& timeout);
+                               const std::chrono::nanoseconds& timeout,
+                               const std::string& source_path = "");
 
   // Free a previous allocated grant.
   void Free(std::uint64_t grant_id);

@@ -69,6 +69,74 @@ std::string FormatTime(const flare::internal::SystemClockView& view) {
   return buffer;
 }
 
+// Extract object file name from compiler invocation arguments
+std::string ExtractObjectFileName(const std::string& invocation_arguments) {
+  // Look for -o flag in the arguments, ensuring it's a separate argument
+  size_t pos = 0;
+  while (pos < invocation_arguments.size()) {
+    // Find next occurrence of -o
+    pos = invocation_arguments.find("-o", pos);
+    if (pos == std::string::npos) {
+      return "unknown";
+    }
+    
+    // Check if -o is a separate argument (preceded by space or at start)
+    bool is_separate_arg = (pos == 0) || 
+                          (invocation_arguments[pos-1] == ' ' || 
+                           invocation_arguments[pos-1] == '\t');
+    
+    // Check if -o is not part of a larger word (like "-omit-frame-pointer")
+    bool is_not_part_of_word = (pos + 2 >= invocation_arguments.size()) ||
+                              (invocation_arguments[pos+2] == ' ' || 
+                               invocation_arguments[pos+2] == '\t' ||
+                               invocation_arguments[pos+2] == '=');
+    
+    if (is_separate_arg && is_not_part_of_word) {
+      // Found the real -o flag
+      pos += 2; // Skip "-o"
+      
+      // Handle -o=filename format
+      if (pos < invocation_arguments.size() && invocation_arguments[pos] == '=') {
+        pos++;
+      }
+      
+      // Skip any whitespace after -o
+      while (pos < invocation_arguments.size() && 
+             (invocation_arguments[pos] == ' ' || invocation_arguments[pos] == '\t')) {
+        pos++;
+      }
+      
+      if (pos >= invocation_arguments.size()) {
+        return "unknown";
+      }
+      
+      // Extract the object file name
+      size_t end_pos = pos;
+      while (end_pos < invocation_arguments.size() && 
+             invocation_arguments[end_pos] != ' ' && 
+             invocation_arguments[end_pos] != '\t') {
+        end_pos++;
+      }
+      
+      std::string object_file = invocation_arguments.substr(pos, end_pos - pos);
+      
+      // Basic validation - object file should have .o extension or be a valid path
+      if (object_file.empty() || object_file == "-" || object_file.find("-") == 0) {
+        // This might be another flag, continue searching
+        pos = end_pos;
+        continue;
+      }
+      
+      return object_file;
+    }
+    
+    // This was not the real -o flag, continue searching
+    pos += 2;
+  }
+  
+  return "unknown";
+}
+
 std::uint64_t NextTaskId() {
   static std::atomic<std::uint64_t> next_id{};
   return ++next_id;
@@ -234,9 +302,10 @@ void DistributedTaskDispatcher::PerformOneTask(flare::RefPtr<TaskDesc> task) {
 }
 
 bool DistributedTaskDispatcher::TryReadCacheIfAllowed(TaskDesc* task) {
+  auto cache_key = task->task->GetCacheKey();
+  FLARE_LOG_INFO("Trying to read cache with key: {}", cache_key);
   auto cache_entry = task->task->GetCacheSetting() == CacheControl::Allow
-                         ? DistributedCacheReader::Instance()->TryRead(
-                               task->task->GetCacheKey())
+                         ? DistributedCacheReader::Instance()->TryRead(cache_key)
                          : std::nullopt;
   if (cache_entry) {  // Our lucky day.
     auto&& files = TryParseFiles(cache_entry->files);
@@ -302,8 +371,16 @@ bool DistributedTaskDispatcher::TryGetExistingTaskResult(TaskDesc* task) {
 void DistributedTaskDispatcher::StartNewServantTask(TaskDesc* task) {
   // Wait until we can dispatch the task.
   std::optional<TaskGrantKeeper::GrantDesc> task_grant;
+  
+  // Try to get source path from task for logging
+  std::string source_path;
+  auto task_dump = task->task->Dump();
+  if (task_dump.isMember("source_path")) {
+    source_path = task_dump["source_path"].asString();
+  }
+  
   while (!task_grant && !task->aborted.load(std::memory_order_relaxed)) {
-    task_grant = task_grant_keeper_.Get(task->task->GetEnvironmentDesc(), 1s);
+    task_grant = task_grant_keeper_.Get(task->task->GetEnvironmentDesc(), 1s, source_path);
   }
   if (!task_grant) {
     FLARE_LOG_ERROR("Task {} cannot be started in time. Aborted.",
@@ -574,6 +651,9 @@ void DistributedTaskDispatcher::OnKeepAliveTimer() {
   std::vector<std::uint64_t> task_ids;
   flare::RpcClientController ctlr;
 
+  // Track tasks that have been running for more than 1 minute
+  std::vector<std::tuple<std::uint64_t, std::string, std::string>> long_running_tasks;
+
   req.set_token(FLAGS_token);
   {
     std::scoped_lock _(tasks_lock_);
@@ -587,6 +667,40 @@ void DistributedTaskDispatcher::OnKeepAliveTimer() {
       }
       if (v->aborted.load(std::memory_order_relaxed)) {
         continue;
+      }
+
+      // Check if task has been running for more than 1 minute
+      if (v->state == TaskState::Dispatched && 
+          now - v->dispatched_at > 1min) {
+        // Get task details to extract object file name
+        auto task_dump = v->task->Dump();
+        std::string invocation_args = "unknown";
+        std::string object_file = "unknown";
+        
+        if (task_dump.isMember("invocation_arguments")) {
+          invocation_args = task_dump["invocation_arguments"].asString();
+          object_file = ExtractObjectFileName(invocation_args);
+          
+          // If -o flag not found, try to derive object file from source path for -c compilations
+          if (object_file == "unknown" && invocation_args.find("-c") != std::string::npos) {
+            if (task_dump.isMember("source_path")) {
+              std::string source_path = task_dump["source_path"].asString();
+              // Extract filename from source path and replace extension with .o
+              size_t last_slash = source_path.find_last_of("/\\");
+              std::string source_file = (last_slash == std::string::npos) ? 
+                                        source_path : source_path.substr(last_slash + 1);
+              
+              size_t last_dot = source_file.find_last_of('.');
+              if (last_dot != std::string::npos) {
+                object_file = source_file.substr(0, last_dot) + ".o";
+              } else {
+                object_file = source_file + ".o";
+              }
+            }
+          }
+        }
+        
+        long_running_tasks.emplace_back(v->task_id, object_file, v->servant_location);
       }
 
       if (now - v->last_keep_alive_at > 1min) {
@@ -607,6 +721,13 @@ void DistributedTaskDispatcher::OnKeepAliveTimer() {
       req.add_task_grant_ids(v->task_grant_id);
       task_ids.push_back(v->task_id);
     }
+  }
+
+  // Log long-running tasks
+  for (const auto& [task_id, object_file, servant_location] : long_running_tasks) {
+    FLARE_LOG_WARNING_EVERY_SECOND(
+        "Task [{}] has been running for more than 1 minute. Object file: [{}], Servant: [{}]",
+        task_id, object_file, servant_location);
   }
   req.set_next_keep_alive_in_ms(10s / 1ms);
   if (req.task_grant_ids().empty()) {

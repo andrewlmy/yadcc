@@ -132,12 +132,15 @@ void CacheServiceImpl::TryGetEntry(const TryGetEntryRequest& request,
     return;
   }
 
+  FLARE_LOG_INFO("Cache lookup for key: {}", request.key());
   auto bytes = in_memory_cache_->TryGet(request.key());
   if (!bytes) {
+    FLARE_LOG_INFO("L1 cache miss for key: {}", request.key());
     bytes = cache_->TryGet(request.key());  // Try L2 then.
   }
   if (!bytes) {
     cache_miss_.fetch_add(1, std::memory_order_relaxed);
+    FLARE_LOG_INFO("L2 cache miss for key: {}", request.key());
     controller->SetFailed(STATUS_NOT_FOUND, "Cache miss.");
     return;
   }

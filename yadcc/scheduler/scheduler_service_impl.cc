@@ -229,6 +229,7 @@ void SchedulerServiceImpl::WaitForStartingTask(
   task.requestor_ip = flare::EndpointGetIp(controller->GetRemotePeer());
   task.min_version = request.min_version();
   task.env_desc = request.env_desc();
+  task.source_path = request.source_path();
 
   auto now = flare::ReadCoarseSteadyClock();
   for (int i = 0; i != request.immediate_reqs(); ++i) {

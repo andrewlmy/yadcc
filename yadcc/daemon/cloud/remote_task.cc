@@ -50,6 +50,12 @@ void RemoteTask::OnCompletion(int exit_code,
   exit_code_ = exit_code;
   stdout_ = flare::FlattenSlow(standard_output);
   stderr_ = flare::FlattenSlow(standard_error);
+  
+  FLARE_LOG_INFO("Compilation completed with exit_code={}, stdout_length={}, stderr_length={}", 
+                 exit_code_, stdout_.size(), stderr_.size());
+  if (exit_code_ != 0 && !stderr_.empty()) {
+    FLARE_LOG_INFO("Compilation stderr: {}", stderr_);
+  }
 
   auto oob = GetOobOutput(exit_code, stdout_, stderr_);
   if (!oob) {
@@ -77,13 +83,22 @@ void RemoteTask::OnCompletion(int exit_code,
   // Let's see if we should fill the cache.
   //
   // Note that for the moment we don't fill the cache if the command fails.
+  FLARE_LOG_INFO("Checking cache write conditions: exit_code={}, GetCacheKey()={}", 
+                 exit_code_, GetCacheKey() ? "present" : "nullopt");
   if (auto key = GetCacheKey(); key && exit_code == 0) {
+    FLARE_LOG_INFO("Writing cache entry with key: {}", *key);
     CacheEntry entry = {.exit_code = exit_code_,
                         .standard_output = stdout_,
                         .standard_error = stderr_,
                         .extra_info = extra_info_,
                         .files = file_pack_};
     (void)DistributedCacheWriter::Instance()->AsyncWrite(*key, entry);
+  } else {
+    if (!GetCacheKey()) {
+      FLARE_LOG_INFO("Cache write skipped: GetCacheKey() returned nullopt");
+    } else if (exit_code != 0) {
+      FLARE_LOG_INFO("Cache write skipped: exit_code={} (non-zero)", exit_code_);
+    }
   }
 }
 

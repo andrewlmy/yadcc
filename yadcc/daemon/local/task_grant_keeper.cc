@@ -35,7 +35,8 @@ namespace yadcc::daemon::local {
 TaskGrantKeeper::TaskGrantKeeper() : scheduler_stub_(FLAGS_scheduler_uri) {}
 
 std::optional<TaskGrantKeeper::GrantDesc> TaskGrantKeeper::Get(
-    const EnvironmentDesc& desc, const std::chrono::nanoseconds& timeout) {
+    const EnvironmentDesc& desc, const std::chrono::nanoseconds& timeout,
+    const std::string& source_path) {
   PerEnvGrantKeeper* keeper;
   {
     std::scoped_lock _(lock_);
@@ -64,6 +65,41 @@ std::optional<TaskGrantKeeper::GrantDesc> TaskGrantKeeper::Get(
     auto result = keeper->remaining.front();
     keeper->remaining.pop();
     return result;
+  }
+
+  // If we have a specific source path and no available grants, make a direct call
+  // with source path for better logging
+  if (!source_path.empty()) {
+    lk.unlock();  // Unlock before making RPC
+    
+    constexpr auto kMaxWait = 5s;
+    constexpr auto kExpiresIn = 15s;
+    
+    scheduler::WaitForStartingTaskRequest req;
+    flare::RpcClientController ctlr;
+
+    req.set_token(FLAGS_token);
+    req.set_milliseconds_to_wait(std::min(timeout, kMaxWait) / 1ms);
+    req.set_next_keep_alive_in_ms(kExpiresIn / 1ms);
+    *req.mutable_env_desc() = desc;
+    req.set_immediate_reqs(1);
+    req.set_prefetch_reqs(0);
+    req.set_min_version(version_for_upgrade);
+    req.set_source_path(source_path);
+    ctlr.SetTimeout(kMaxWait + 5s);
+
+    auto result = flare::fiber::BlockingGet(
+        scheduler_stub_.WaitForStartingTask(req, &ctlr));
+    
+    if (result && !result->grants().empty()) {
+      return GrantDesc{
+          .expires_at = flare::ReadCoarseSteadyClock() + kExpiresIn,
+          .grant_id = result->grants(0).task_grant_id(),
+          .servant_location = result->grants(0).servant_location()};
+    }
+    
+    // If direct call failed, fall back to normal mechanism
+    lk.lock();
   }
 
   ++keeper->waiters;

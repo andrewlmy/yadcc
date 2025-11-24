@@ -177,19 +177,26 @@ flare::Status CxxCompilationTask::Prepare(
   env_desc_ = request.env_desc();
   source_path_ = request.source_path();
   invocation_arguments_ = request.invocation_arguments();
+  // The cloud daemon must recalculate the source digest since QueueCxxCompilationTaskRequest
+  // doesn't have a source_digest field - it only has the source content
   source_digest_ = flare::EncodeHex(flare::Blake3(source_));
   write_cache_future_ = VerifyTaskCachability(!request.disallow_cache_fill(),
                                               invocation_arguments_, source_);
   temporary_dir_extra_depth_ =
       MakeLongLongRelativePathWith(workspace_dir_.GetPath(), source_digest_);
 
+  // Log source file information
+  FLARE_LOG_INFO("Compilation task prepared for source file [{}], source size: {} bytes, compiler: {}", 
+                 source_path_, source_.ByteSize(), env_desc_.compiler_digest());
+
   // TODO(luobogao): Do some basic security checks on the invocation arguments
   // to prevent threats such as data leak (by specifying path to a sensitive
   // file as source input) etc.
   //
   // Or can we use some jail facility to accomplish this?
+  // The source we receive is preprocessed, so we need to add -fpreprocessed
   command_line_ = flare::Format(
-      "{} {} -o {}/{}/output.o", *compiler, request.invocation_arguments(),
+      "{} {} -fpreprocessed -o {}/{}/output.o", *compiler, request.invocation_arguments(),
       workspace_dir_.GetPath(), temporary_dir_extra_depth_);
   return flare::Status(0);
 }

@@ -198,6 +198,9 @@ message WaitForStartingTaskRequest {
 
   // Minimal version of daemon is requested.
   uint32 min_version = 7;
+
+  // Source file path for logging purposes
+  string source_path = 8;
 }
 
 message WaitForStartingTaskResponse {

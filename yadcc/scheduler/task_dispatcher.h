@@ -61,6 +61,9 @@ struct TaskPersonality {
   // the client.
   EnvironmentDesc env_desc;
 
+  // Source file path for logging purposes
+  std::string source_path;
+
   // I'm not sure if other environment personalities should be checked. e.g.,
   // Linux (distribution, I mean) version, ISA, etc.
 };
